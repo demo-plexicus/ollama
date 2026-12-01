@@ -296,6 +296,10 @@ func play(ctx context.Context, model string, wav []byte) error {
 	}
 	c := exec.CommandContext(ctx, p[0], p[1:]...)
 	c.Stderr = os.Stderr
+	// Provide the WAV path to the player via an environment variable so it is
+	// never interpolated into a shell/interpreter command string (Windows
+	// PowerShell references $env:OLLAMA_SPEECH_WAV).
+	c.Env = append(os.Environ(), "OLLAMA_SPEECH_WAV="+f.Name())
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("%s failed: %w. %s", p[0], err, saveHint(model))
 	}
@@ -309,7 +313,10 @@ func player(model, path string) ([]string, error) {
 	case "darwin":
 		players = [][]string{{"afplay", path}}
 	case "windows":
-		players = [][]string{{"powershell", "-NoProfile", "-Command", "(New-Object Media.SoundPlayer '" + strings.ReplaceAll(path, "'", "''") + "').PlaySync()"}}
+		// Pass the WAV path via an environment variable and reference it inside
+		// the PowerShell script, so the untrusted path is never interpolated
+		// into the interpreted command string (avoids OS command injection).
+		players = [][]string{{"powershell", "-NoProfile", "-Command", "(New-Object Media.SoundPlayer $env:OLLAMA_SPEECH_WAV).PlaySync()"}}
 	}
 	for _, p := range players {
 		if _, err := exec.LookPath(p[0]); err == nil {
