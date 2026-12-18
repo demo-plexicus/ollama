@@ -2714,9 +2714,22 @@ func (s *Server) WebFetchExperimentalHandler(c *gin.Context) {
 }
 
 func (s *Server) webExperimentalProxyHandler(c *gin.Context, proxyPath, disabledOperation string) {
-	// This endpoint is authenticated by the server's cloud signature. A client
-	// may have supplied an unrelated provider credential (for example, Codex's
-	// Responses API key); it must not be sent to the web-search service.
+	// This endpoint issues a billable request to the metered Ollama cloud
+	// web-search service on the signed-in user's account. Require the caller to
+	// prove it is the account owner (by presenting a credential signed with this
+	// account's key) before the daemon signs and forwards the query; otherwise any
+	// local process (sandboxed tool, another local user) or a hostile web page that
+	// defeats the Host-header guard could consume the account's metered quota
+	// without any credential of its own.
+	if !verifyAccountOwnerSignature(c.Request) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	// The caller's credential is used only for the check above. It must not be
+	// forwarded to the web-search service, which the daemon authenticates with its
+	// own cloud signature; an unrelated provider credential (for example, Codex's
+	// Responses API key) must never be sent there.
 	c.Request.Header.Del("Authorization")
 
 	body, err := readRequestBody(c.Request)
