@@ -17,17 +17,31 @@ import (
 
 type tokenizeFunc func(context.Context, string) ([]int, error)
 
+// mlxMaxImageNumTokens is the largest per-image soft-token budget declared by
+// the supported MLX vision checkpoints (gemma4 accepts up to 1120). Billing an
+// image at this upper bound guarantees truncated chat history never under-counts
+// image tokens for MLX models.
+const mlxMaxImageNumTokens = 1120
+
 // chatPrompt accepts a list of messages and returns the prompt and media that should be used for the next chat turn.
 // chatPrompt truncates any messages that exceed the context window of the model, making sure to always include 1) the
 // latest message and 2) system messages
 func chatPrompt(ctx context.Context, m *Model, tokenize tokenizeFunc, opts *api.Options, msgs []api.Message, tools []api.Tool, think *api.ThinkValue, truncate bool) (prompt string, media []llm.MediaData, _ error) {
 	var system []api.Message
 
-	// TODO: This is only a truncation heuristic; llama-server handles the
-	// actual image/media inputs. Replace this with projector/model-aware media
-	// token accounting so image history is neither over-packed nor over-trimmed.
-	// Clip images are represented as 768 tokens, each an embedding.
+	// Each image is billed against the context window with a per-image token
+	// budget. llama.cpp clip projectors represent an image as a fixed 768
+	// embeddings, but MLX/safetensors vision checkpoints emit a variable number
+	// of soft tokens that depends on the image resolution and the checkpoint's
+	// declared vision budget (63–1073 in practice, up to 1120 for gemma4).
+	// Billing those images at the fixed clip value under-counted high-resolution
+	// images, so a prompt that actually overflowed the context was admitted and
+	// then silently truncated by the runner. Bill MLX vision images at the
+	// maximum declared per-image budget so the fit check never under-counts.
 	imageNumTokens := 768
+	if m.IsMLX() {
+		imageNumTokens = mlxMaxImageNumTokens
+	}
 
 	lastMsgIdx := len(msgs) - 1
 	currMsgIdx := 0
