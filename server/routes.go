@@ -3588,6 +3588,16 @@ func (s *Server) handleNativeChat(c *gin.Context, req api.ChatRequest, m *Model,
 	writeChatResponse(c, req, ch)
 }
 
+// maxImageTokensPerImage is a conservative upper bound on the number of context
+// tokens a single attached image expands to during native chat admission. Native
+// MLX vision models (e.g. gemma4) expand each image to a model-dependent
+// soft-token budget — up to 1120, the largest budget the reference processor
+// supports — plus the begin/end-of-image delimiter tokens. The context-fit check
+// must not under-count this: if media is estimated below its real cost, a request
+// can be admitted that actually overflows num_ctx after media expansion, causing
+// the native chat request to fail (or silently shift away context).
+const maxImageTokensPerImage = 1120 + 2 // soft-token budget ceiling + boi/eoi
+
 func truncateNativeChatMessages(ctx context.Context, m *Model, r llm.LlamaServer, opts *api.Options, req llm.ChatRequest, truncate bool) ([]api.Message, error) {
 	if !truncate || opts == nil || opts.NumCtx <= 0 || len(req.Messages) <= 1 {
 		return req.Messages, nil
@@ -3620,7 +3630,7 @@ func truncateNativeChatMessages(ctx context.Context, m *Model, r llm.LlamaServer
 		ctxLen := len(tokens)
 		if m != nil && m.ProjectorPaths != nil {
 			for _, msg := range renderReq.Messages {
-				ctxLen += 768 * len(msg.Images)
+				ctxLen += maxImageTokensPerImage * len(msg.Images)
 			}
 		}
 
